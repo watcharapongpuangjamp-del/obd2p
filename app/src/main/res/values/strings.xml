@@ -18,4 +18,26 @@
     <string name="dtc_open_resource">Open Guide</string>
     <string name="evidence_detail_title">PROTOCOL EVIDENCE PACKET</string>
     <string name="evidence_view_all_tab">OPEN EVIDENCE LOG</string>
+
+    <!-- ECU Discovery & Readiness -->
+    <string name="ecu_discovery_title">ECU DISCOVERY &amp; READINESS</string>
+    <string name="ecu_rescan_button">RESCAN</string>
+    <string name="ecu_scanning_label">Probing CAN / OBD-II ECUs...</string>
+    <string name="ecu_readiness_title">VEHICLE IDENTITY &amp; I/M READINESS</string>
+    <string name="ecu_empty_tip">Connect to a vehicle adapter or replay profile, then tap RESCAN to probe ECUs and readiness monitors.</string>
+
+    <!-- History & Export -->
+    <string name="history_export_title">HISTORY &amp; EXPORT</string>
+    <string name="history_active_session_title">ACTIVE DIAGNOSTIC EXPORT CONSOLE</string>
+    <string name="history_save_json">SAVE JSON</string>
+    <string name="history_save_csv">SAVE CSV</string>
+    <string name="history_preview_json">PREVIEW JSON</string>
+    <string name="history_preview_csv">PREVIEW CSV</string>
+    <string name="history_delete_session">DELETE</string>
+    <string name="history_delete_confirm_title">Delete Saved Session?</string>
+    <string name="history_delete_confirm_body">This will permanently remove this diagnostic session, its DTC records, and its TX/RX evidence frames from local storage.</string>
+    <string name="history_empty_tip">Diagnostic sessions are automatically recorded when an adapter connects.</string>
+    <string name="export_preview_copy">COPY</string>
+    <string name="export_preview_share">SHARE</string>
+    <string name="export_preview_save_file">SAVE TO DEVICE</string>
 </resources>

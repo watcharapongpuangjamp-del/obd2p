@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.core.elm327.AdapterDeviceInfo
 import com.example.core.elm327.AdapterType
 import com.example.core.elm327.StandardPidResult
+import com.example.core.export.PreparedExportArtifact
 import com.example.core.model.AiDiagnosticReport
 import com.example.core.model.DeterministicFinding
 import com.example.core.model.DtcClearResult
@@ -10,6 +11,7 @@ import com.example.core.model.DtcLookupResult
 import com.example.core.model.DtcScanResult
 import com.example.core.model.EcuInfo
 import com.example.core.model.EvidenceLog
+import com.example.core.model.ReadinessMonitorSummary
 import com.example.core.model.TelemetryPoint
 import com.example.core.model.ValidatedDiagnosticSnapshot
 import com.example.core.model.VehicleProfile
@@ -63,7 +65,17 @@ data class DiagnosticUiState(
     val selectedEvidence: EvidenceLog? = null,
     val isEvidenceDialogVisible: Boolean = false,
     val discoveredEcus: List<EcuInfo> = emptyList(),
+    val isEcuScanning: Boolean = false,
+    val vehicleVin: String = "",
+    val calibrationId: String = "",
+    val readinessSummary: ReadinessMonitorSummary = ReadinessMonitorSummary(),
     val savedSessions: List<DiagnosticSessionEntity> = emptyList(),
+    val selectedHistorySessionId: String? = null,
+    val sessionDeleteConfirmId: String? = null,
+    val preparedExport: PreparedExportArtifact? = null,
+    val pendingSaveArtifact: PreparedExportArtifact? = null,
+    val isExportPreviewVisible: Boolean = false,
+    val isExportGenerating: Boolean = false,
     val userTerminalInput: String = "",
     val activeSessionId: String = "",
     val userNoticeMessage: String? = null

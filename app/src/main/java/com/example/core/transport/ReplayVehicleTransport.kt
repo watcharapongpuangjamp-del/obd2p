@@ -163,6 +163,17 @@ class ReplayVehicleTransport(
     private fun handleService01(pid: String): String {
         return when (pid) {
             "00" -> "7E8 06 41 00 BE 3F B8 13\r\r>" // Supported PIDs 01-20
+            "01" -> {
+                val activeFaults = if (isDtcCleared) 0 else vehicleProfile.defaultDtcScenario.size.coerceIn(0, 127)
+                val byteA = (if (activeFaults > 0) 0x80 else 0x00) or activeFaults
+                val isDiesel = vehicleProfile.id == "toyota_revo_28" || vehicleProfile.id == "isuzu_dmax_19"
+                // Byte B: bit 3 indicates compression ignition (diesel) vs spark (gasoline); bits 0-2 supported continuous monitors (0x07)
+                val byteB = if (isDiesel) 0x0F else 0x07
+                // Byte C/D: non-continuous monitor support + readiness (mark Catalyst/EGR ready when DTCs cleared, 1 incomplete when active)
+                val byteC = if (isDiesel) 0x25 else 0x65
+                val byteD = if (activeFaults > 0) 0x04 else 0x00
+                String.format("7E8 06 41 01 %02X %02X %02X %02X\r\r>", byteA, byteB, byteC, byteD)
+            }
             "20" -> "7E8 06 41 20 80 07 E0 11\r\r>" // Supported PIDs 21-40
             "40" -> "7E8 06 41 40 7A D0 00 00\r\r>" // Supported PIDs 41-60
 

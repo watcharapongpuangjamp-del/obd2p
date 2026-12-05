@@ -19,7 +19,8 @@ class EvidenceRepository(private val dao: DiagnosticDao) {
     }
 
     suspend fun createSession(profile: VehicleProfile, adapterName: String, provenance: DataProvenance): String {
-        val sessionId = "SESSION_${System.currentTimeMillis()}"
+        val now = System.currentTimeMillis()
+        val sessionId = "SESSION_$now"
         val entity = DiagnosticSessionEntity(
             sessionId = sessionId,
             vehicleMake = profile.make,
@@ -28,10 +29,19 @@ class EvidenceRepository(private val dao: DiagnosticDao) {
             protocol = profile.protocol,
             adapterName = adapterName,
             provenance = provenance.name,
-            startTime = System.currentTimeMillis()
+            startTime = now,
+            endTime = now,
+            totalFrames = 0,
+            faultCount = 0,
+            status = "ACTIVE"
         )
         dao.insertSession(entity)
         return sessionId
+    }
+
+    suspend fun closeSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        dao.updateSessionStatus(sessionId, "COMPLETED", System.currentTimeMillis())
     }
 
     suspend fun recordTxRxEvidence(sessionId: String, result: RawTxRxResult, ecuHeader: String = "7E8") {
@@ -50,12 +60,18 @@ class EvidenceRepository(private val dao: DiagnosticDao) {
             sha256Hash = hash
         )
         dao.insertEvidence(entity)
+        if (sessionId.isNotBlank()) {
+            dao.incrementSessionFrames(sessionId, System.currentTimeMillis())
+        }
     }
 
     suspend fun recordDtcList(sessionId: String, dtcList: List<DtcCode>) {
+        if (sessionId.isBlank()) return
+        // Replace current session DTC snapshot cleanly
+        dao.clearDtcsForSession(sessionId)
         val entities = dtcList.map { dtc ->
             DtcRecordEntity(
-                id = "DTC_REC_${System.currentTimeMillis()}_${dtc.code}",
+                id = "DTC_REC_${System.currentTimeMillis()}_${dtc.type.name}_${dtc.code}",
                 sessionId = sessionId,
                 code = dtc.code,
                 type = dtc.type.name,
@@ -68,11 +84,16 @@ class EvidenceRepository(private val dao: DiagnosticDao) {
                 timestamp = System.currentTimeMillis()
             )
         }
-        dao.insertDtcBatch(entities)
+        if (entities.isNotEmpty()) {
+            dao.insertDtcBatch(entities)
+        }
+        dao.updateSessionFaultCount(sessionId, dtcList.size, System.currentTimeMillis())
     }
 
     suspend fun clearDtcsForSession(sessionId: String) {
+        if (sessionId.isBlank()) return
         dao.clearDtcsForSession(sessionId)
+        dao.updateSessionFaultCount(sessionId, 0, System.currentTimeMillis())
     }
 
     suspend fun recordClearDtcEvidence(
@@ -101,7 +122,20 @@ class EvidenceRepository(private val dao: DiagnosticDao) {
             sha256Hash = hash
         )
         dao.insertEvidence(entity)
+        if (sessionId.isNotBlank()) {
+            dao.incrementSessionFrames(sessionId, timestamp)
+        }
         return entity
+    }
+
+    suspend fun getSessionById(sessionId: String): DiagnosticSessionEntity? = dao.getSessionById(sessionId)
+
+    suspend fun getSessionEvidence(sessionId: String): List<EvidenceLogEntity> = dao.getEvidenceListForSession(sessionId)
+
+    suspend fun getSessionDtcs(sessionId: String): List<DtcRecordEntity> = dao.getDtcsListForSession(sessionId)
+
+    suspend fun deleteSession(sessionId: String) {
+        dao.deleteSessionWithRecords(sessionId)
     }
 
     private fun calculateSha256(input: String): String {

@@ -10,7 +10,9 @@ import com.example.core.discovery.IEcuDiscovery
 import com.example.core.elm327.AdapterType
 import com.example.core.elm327.Elm327AdapterManager
 import com.example.core.elm327.IElm327AdapterManager
+import com.example.core.export.ExportFormat
 import com.example.core.export.IReportExporter
+import com.example.core.export.PreparedExportArtifact
 import com.example.core.export.ReportExporter
 import com.example.core.model.DataQuality
 import com.example.core.model.EvidenceDirection
@@ -25,7 +27,9 @@ import com.example.core.scanner.IDtcScanner
 import com.example.core.scheduler.AdaptivePidScheduler
 import com.example.core.scheduler.IPidScheduler
 import com.example.data.local.AppDatabase
+import com.example.data.local.DiagnosticSessionEntity
 import com.example.data.local.EvidenceRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +37,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class DiagnosticViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -163,7 +171,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         adapterManager.setReplayProfile(profile)
         if (adapterManager.transport.isConnected()) {
             viewModelScope.launch {
-                discoverEcus()
+                rescanEcus()
                 scanDtcs()
             }
         }
@@ -185,6 +193,10 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         viewModelScope.launch {
             scheduler.stopPolling()
+            val previousSession = _uiState.value.activeSessionId
+            if (previousSession.isNotBlank()) {
+                evidenceRepo.closeSession(previousSession)
+            }
             _uiState.update {
                 it.copy(
                     isPolling = false,
@@ -213,7 +225,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                 }
 
                 // Discover ECUs, start live telemetry polling using ECU supported PIDs, and scan DTCs
-                discoverEcus()
+                rescanEcus()
                 startTelemetryPolling()
                 scanDtcs()
             } else {
@@ -229,6 +241,10 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
     fun disconnect() {
         scheduler.stopPolling()
         viewModelScope.launch {
+            val activeId = _uiState.value.activeSessionId
+            if (activeId.isNotBlank()) {
+                evidenceRepo.closeSession(activeId)
+            }
             adapterManager.disconnect()
             _uiState.update {
                 it.copy(
@@ -253,6 +269,7 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
                         userNoticeMessage = "Reconnected (${driver.detectedProtocol.value})"
                     )
                 }
+                rescanEcus()
                 startTelemetryPolling()
             } else {
                 _uiState.update {
@@ -290,10 +307,179 @@ class DiagnosticViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun discoverEcus() {
+    fun rescanEcus() {
         viewModelScope.launch {
-            val ecus = ecuDiscovery.discoverEcus(adapterManager.driver)
-            _uiState.update { it.copy(discoveredEcus = ecus) }
+            _uiState.update { it.copy(isEcuScanning = true) }
+            val summary = ecuDiscovery.discoverFullSummary(adapterManager.driver)
+            _uiState.update {
+                it.copy(
+                    discoveredEcus = summary.ecus,
+                    vehicleVin = summary.vin.ifBlank { it.selectedProfile.vin },
+                    calibrationId = summary.calibrationId,
+                    readinessSummary = summary.readiness,
+                    isEcuScanning = false
+                )
+            }
+        }
+    }
+
+    fun selectHistorySession(sessionId: String) {
+        _uiState.update { state ->
+            val nextId = if (state.selectedHistorySessionId == sessionId) null else sessionId
+            state.copy(selectedHistorySessionId = nextId)
+        }
+    }
+
+    fun requestDeleteSession(sessionId: String) {
+        _uiState.update { it.copy(sessionDeleteConfirmId = sessionId) }
+    }
+
+    fun dismissDeleteSession() {
+        _uiState.update { it.copy(sessionDeleteConfirmId = null) }
+    }
+
+    fun confirmDeleteSession() {
+        val targetId = _uiState.value.sessionDeleteConfirmId ?: return
+        _uiState.update { it.copy(sessionDeleteConfirmId = null) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                evidenceRepo.deleteSession(targetId)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    selectedHistorySessionId = if (state.selectedHistorySessionId == targetId) null else state.selectedHistorySessionId,
+                    userNoticeMessage = "Deleted diagnostic session $targetId"
+                )
+            }
+        }
+    }
+
+    fun exportActiveSession(format: ExportFormat, saveDirectly: Boolean) {
+        val snapshot = _uiState.value
+        _uiState.update { it.copy(isExportGenerating = true) }
+        viewModelScope.launch {
+            val artifact = withContext(Dispatchers.Default) {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                val sessionTag = snapshot.activeSessionId.ifBlank { "active" }
+                val content = when (format) {
+                    ExportFormat.JSON -> reportExporter.exportSessionToJson(
+                        profile = snapshot.selectedProfile,
+                        telemetry = snapshot.telemetryMap,
+                        dtcResult = snapshot.dtcScanResult,
+                        ecus = snapshot.discoveredEcus,
+                        ruleFindings = snapshot.ruleFindings,
+                        aiReport = snapshot.aiReport,
+                        evidenceLogs = snapshot.evidenceLogs,
+                        readiness = snapshot.readinessSummary,
+                        validatedSnapshot = snapshot.validatedSnapshot,
+                        sessionId = sessionTag,
+                        sessionStatus = "ACTIVE"
+                    )
+                    ExportFormat.CSV -> reportExporter.exportTelemetryToCsv(
+                        telemetry = snapshot.telemetryMap,
+                        validatedSnapshot = snapshot.validatedSnapshot
+                    )
+                }
+                val prefix = if (format == ExportFormat.JSON) "obd2-evidence" else "obd2-telemetry"
+                val fileName = "${prefix}-${stamp}.${format.extension}"
+                val count = if (format == ExportFormat.JSON) {
+                    snapshot.evidenceLogs.size
+                } else {
+                    snapshot.validatedSnapshot.channels.values.sumOf {
+                        if (it.history.isNotEmpty()) it.history.size else 1
+                    }.coerceAtLeast(snapshot.telemetryMap.size)
+                }
+                PreparedExportArtifact(
+                    sessionId = sessionTag,
+                    format = format,
+                    fileName = fileName,
+                    mimeType = format.mimeType,
+                    content = content,
+                    recordCount = count
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    isExportGenerating = false,
+                    preparedExport = artifact,
+                    isExportPreviewVisible = !saveDirectly,
+                    pendingSaveArtifact = if (saveDirectly) artifact else null
+                )
+            }
+        }
+    }
+
+    fun exportSavedSession(session: DiagnosticSessionEntity, format: ExportFormat, saveDirectly: Boolean) {
+        if (session.sessionId == _uiState.value.activeSessionId && format == ExportFormat.CSV && _uiState.value.telemetryMap.isNotEmpty()) {
+            exportActiveSession(format = format, saveDirectly = saveDirectly)
+            return
+        }
+
+        _uiState.update { it.copy(isExportGenerating = true) }
+        viewModelScope.launch {
+            val artifact = withContext(Dispatchers.IO) {
+                val evidence = evidenceRepo.getSessionEvidence(session.sessionId)
+                val dtcs = evidenceRepo.getSessionDtcs(session.sessionId)
+                val content = when (format) {
+                    ExportFormat.JSON -> reportExporter.exportHistoricalSessionToJson(session, dtcs, evidence)
+                    ExportFormat.CSV -> reportExporter.exportHistoricalEvidenceToCsv(session, evidence)
+                }
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(session.startTime))
+                val prefix = if (format == ExportFormat.JSON) "obd2-evidence" else "obd2-session-trace"
+                PreparedExportArtifact(
+                    sessionId = session.sessionId,
+                    format = format,
+                    fileName = "${prefix}-${stamp}.${format.extension}",
+                    mimeType = format.mimeType,
+                    content = content,
+                    recordCount = evidence.size
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    isExportGenerating = false,
+                    preparedExport = artifact,
+                    isExportPreviewVisible = !saveDirectly,
+                    pendingSaveArtifact = if (saveDirectly) artifact else null
+                )
+            }
+        }
+    }
+
+    fun savePreparedExport() {
+        val current = _uiState.value.preparedExport ?: return
+        _uiState.update {
+            it.copy(
+                pendingSaveArtifact = current
+            )
+        }
+    }
+
+    fun consumePendingSaveArtifact() {
+        _uiState.update { it.copy(pendingSaveArtifact = null) }
+    }
+
+    fun dismissExportPreview() {
+        _uiState.update { it.copy(isExportPreviewVisible = false) }
+    }
+
+    fun onExportSavedResult(success: Boolean, fileName: String) {
+        _uiState.update {
+            it.copy(
+                userNoticeMessage = if (success) {
+                    "Saved $fileName"
+                } else {
+                    "Export save cancelled"
+                }
+            )
+        }
+    }
+
+    fun notifyExportCopied(formatLabel: String) {
+        _uiState.update {
+            it.copy(userNoticeMessage = "Copied $formatLabel to clipboard")
         }
     }
 
